@@ -180,13 +180,28 @@
   .hint{font-size:12.5px;color:var(--ink-soft);margin-top:8px;}
 
   /* ---- Date strip ---- */
-  .datestrip{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;-webkit-overflow-scrolling:touch;scrollbar-width:none;}
-  .datestrip::-webkit-scrollbar{display:none;}
-  .datechip{
-    flex:0 0 auto;
-    min-width:62px;
+  .weektoggle{display:flex;gap:8px;margin-bottom:12px;}
+  .wk-btn{
+    flex:1;
     text-align:center;
     padding:9px 6px;
+    border-radius:var(--radius-sm);
+    border:1.5px solid var(--line);
+    background:var(--paper);
+    cursor:pointer;
+    min-height:46px;
+    font-family:'Inter',sans-serif;
+  }
+  .wk-btn .wk-title{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:13.5px;color:var(--ink);}
+  .wk-btn .wk-range{font-size:11px;color:var(--ink-soft);margin-top:2px;}
+  .wk-btn.active{background:var(--ink);border-color:var(--ink);}
+  .wk-btn.active .wk-title, .wk-btn.active .wk-range{color:#fff;}
+  .datestrip{display:flex;gap:6px;}
+  .datechip{
+    flex:1;
+    min-width:0;
+    text-align:center;
+    padding:9px 4px;
     border-radius:var(--radius-sm);
     border:1.5px solid var(--line);
     background:var(--paper);
@@ -312,6 +327,7 @@
 
   <section class="card">
     <div class="label">When? <span class="count" id="rangeNote"></span></div>
+    <div class="weektoggle" id="weekToggle"></div>
     <div class="datestrip" id="dateStrip"></div>
   </section>
 
@@ -389,10 +405,16 @@ const MONTHNAMES = ['January','February','March','April','May','June','July','Au
 
 let selected = []; // array of teacher names, in order added (meeting invitees, excludes self)
 let whoAmI = null; // the user's own name — checked for clashes, excluded from recipients
+let signoffAutoValue = ''; // tracks the last auto-derived signoff, so we know if the user customized it
+let weeks = []; // [[Date,...], [Date,...]] — two toggleable weeks
+let weekIdx = 0;
 let activeDateIdx = 0;
-let dateList = [];
 let parityOverride = {}; // dateKey -> 'O'|'E' override
 let activeSlotKey = null; // currently chosen free block key (for compose)
+
+function currentDate(){
+  return weeks[weekIdx] ? weeks[weekIdx][activeDateIdx] : null;
+}
 
 function effectiveParticipants(){
   const set = whoAmI ? [whoAmI, ...selected] : [...selected];
@@ -437,23 +459,27 @@ function fmtDateLong(d){
   return DAYNAMES[d.getDay()]+', '+d.getDate()+' '+MONTHNAMES[d.getMonth()]+' '+d.getFullYear();
 }
 
-// ---------- build selectable date range ----------
-function buildDateList(){
+// ---------- build selectable date range: two toggleable weeks ----------
+function buildWeeks(){
   let today = new Date();
   today.setHours(0,0,0,0);
   let minDate = today > SEM2_START ? today : new Date(SEM2_START);
   while(!isWeekday(minDate)) minDate.setDate(minDate.getDate()+1);
-  let maxDate = new Date(minDate);
-  maxDate.setDate(minDate.getDate()+13);
-  let list = [];
-  let cur = new Date(minDate);
-  while(cur <= maxDate){
-    if(isWeekday(cur)){
-      list.push(new Date(cur));
+
+  const week1Monday = mondayOf(minDate);
+  const week2Monday = new Date(week1Monday);
+  week2Monday.setDate(week1Monday.getDate()+7);
+
+  function weekDays(monday){
+    let days=[];
+    for(let i=0;i<5;i++){
+      let d = new Date(monday);
+      d.setDate(monday.getDate()+i);
+      if(d >= minDate) days.push(d);
     }
-    cur.setDate(cur.getDate()+1);
+    return days;
   }
-  return list;
+  return [weekDays(week1Monday), weekDays(week2Monday)];
 }
 
 // ---------- period segments (contiguous runs within a day's universe) ----------
@@ -561,6 +587,15 @@ function titleCaseFirstToken(fullName){
   return first.charAt(0).toUpperCase()+first.slice(1).toLowerCase();
 }
 
+function applySignoffDefault(name){
+  const el = document.getElementById('signoffField');
+  const derived = name ? titleCaseFirstToken(name) : '';
+  if(el.value.trim()==='' || el.value === signoffAutoValue){
+    el.value = derived;
+  }
+  signoffAutoValue = derived;
+}
+
 function renderSelfChip(){
   const wrap = document.getElementById('selfChip');
   wrap.innerHTML='';
@@ -571,7 +606,7 @@ function renderSelfChip(){
   chip.innerHTML = `<span class="name">${whoAmI}</span>`;
   const btn = document.createElement('button');
   btn.textContent = '×';
-  btn.onclick = ()=>{ whoAmI=null; resetCompose(); renderAll(); };
+  btn.onclick = ()=>{ whoAmI=null; applySignoffDefault(null); resetCompose(); renderAll(); };
   chip.appendChild(btn);
   wrap.appendChild(chip);
 }
@@ -579,10 +614,7 @@ function renderSelfChip(){
 function setWhoAmI(name){
   whoAmI = name;
   selected = selected.filter(n=>n!==name); // don't invite yourself
-  const signoffEl = document.getElementById('signoffField');
-  if(signoffEl && !signoffEl.value.trim()){
-    signoffEl.value = titleCaseFirstToken(name);
-  }
+  applySignoffDefault(name);
   document.getElementById('selfInput').value='';
   document.getElementById('selfDropdown').classList.remove('show');
   resetCompose();
@@ -640,9 +672,32 @@ function addTeacher(name){
   renderAll();
 }
 
+function renderWeekToggle(){
+  const wrap = document.getElementById('weekToggle');
+  wrap.innerHTML='';
+  const labels = ['This week','Next week'];
+  weeks.forEach((wk,i)=>{
+    if(wk.length===0) return;
+    const first = wk[0], last = wk[wk.length-1];
+    const parity = effectiveParity(first);
+    const btn = document.createElement('div');
+    btn.className = 'wk-btn'+(i===weekIdx?' active':'');
+    const range = first.getDate()===last.getDate() && first.getMonth()===last.getMonth()
+      ? `${first.getDate()} ${MONTHNAMES[first.getMonth()].slice(0,3)}`
+      : `${first.getDate()} ${MONTHNAMES[first.getMonth()].slice(0,3)} – ${last.getDate()} ${MONTHNAMES[last.getMonth()].slice(0,3)}`;
+    btn.innerHTML = `<div class="wk-title">${labels[i] || 'Week '+(i+1)}</div><div class="wk-range">${range} · ${parity==='O'?'Odd':'Even'}</div>`;
+    btn.onclick = ()=>{ weekIdx=i; activeDateIdx=0; activeSlotKey=null; renderAll(); };
+    wrap.appendChild(btn);
+  });
+  const total = weeks.reduce((s,w)=>s+w.length,0);
+  document.getElementById('rangeNote').textContent = total+' school days';
+}
+
 function renderDateStrip(){
   const strip = document.getElementById('dateStrip');
   strip.innerHTML='';
+  const dateList = weeks[weekIdx] || [];
+  if(activeDateIdx >= dateList.length) activeDateIdx = 0;
   dateList.forEach((d,i)=>{
     const parity = effectiveParity(d);
     const el = document.createElement('div');
@@ -653,14 +708,10 @@ function renderDateStrip(){
     el.onclick = ()=>{ activeDateIdx = i; activeSlotKey=null; renderAll(); };
     strip.appendChild(el);
   });
-  const first = dateList[0], last = dateList[dateList.length-1];
-  if(first && last){
-    document.getElementById('rangeNote').textContent = first.getDate()+' '+MONTHNAMES[first.getMonth()].slice(0,3)+' – '+last.getDate()+' '+MONTHNAMES[last.getMonth()].slice(0,3);
-  }
 }
 
 function renderDayPanel(){
-  const d = dateList[activeDateIdx];
+  const d = currentDate();
   if(!d) return;
   const dayName = DAYNAMES[d.getDay()];
   const parity = effectiveParity(d);
@@ -804,6 +855,7 @@ function fallbackCopy(text){
 function renderAll(){
   renderChips();
   renderSelfChip();
+  renderWeekToggle();
   renderDateStrip();
   renderDayPanel();
 }
@@ -840,7 +892,8 @@ document.addEventListener('click', e=>{
 
 // ---------- init ----------
 document.getElementById('quoteLine').textContent = '“'+pickRandomQuote()+'”';
-dateList = buildDateList();
+weeks = buildWeeks();
+weekIdx = 0;
 activeDateIdx = 0;
 renderAll();
 </script>
